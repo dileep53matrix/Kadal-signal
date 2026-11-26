@@ -27,6 +27,7 @@ import db
 import contribute
 import lights
 import assistant
+import sos
 from contribute import ApiError
 
 
@@ -139,6 +140,22 @@ class Handler(BaseHTTPRequestHandler):
         con = db.connect()
         try:
             if method == "GET":
+                if path in ("/responder", "/responder.html"):
+                    dashboard_file = STATIC / "responder.html"
+                    if not dashboard_file.is_file():
+                        raise ApiError(404, "Responder dashboard not found")
+                    return 200, dashboard_file.read_bytes()
+                if path == "/api/sos/incidents":
+                    configured = os.environ.get("KADAL_SOS_RESPONDER_TOKEN")
+                    provided = self.headers.get("X-SOS-Responder-Token", "")
+
+                    if not configured:
+                        raise ApiError(503, "SOS responder access is not configured")
+
+                    if not hmac.compare_digest(provided, configured):
+                        raise ApiError(401, "Responder authentication required")
+
+                    return 200, sos.list_incidents(con)
                 if path == "/api/sites":
                     return 200, contribute.list_sites(con)
 
@@ -176,9 +193,52 @@ class Handler(BaseHTTPRequestHandler):
                         raise ApiError(404, "dashboard file not found")
                     return 200, index_file.read_bytes()
 
+                # Serve safe files from the static directory
+                if not path.startswith("/api/"):
+                    relative_path = path.lstrip("/")
+                    requested_file = (STATIC / relative_path).resolve()
+
+                    if (
+                        requested_file.is_relative_to(STATIC.resolve())
+                        and requested_file.is_file()
+                    ):
+                        return 200, requested_file.read_bytes()
+
                 raise ApiError(404, "not found")
 
             if method == "POST":
+                match = re.fullmatch(
+                    r"/api/sos/([A-Za-z0-9_-]+)/status", path
+                )
+                if match:
+                    configured = os.environ.get("KADAL_SOS_RESPONDER_TOKEN")
+                    provided = self.headers.get("X-SOS-Responder-Token", "")
+
+                    if not configured:
+                        raise ApiError(503, "SOS responder access is not configured")
+
+                    if not hmac.compare_digest(provided, configured):
+                        raise ApiError(401, "Responder authentication required")
+
+                    body = self._read_json_body()
+                    try:
+                        result = sos.update_incident(
+                            con, match.group(1), body
+                        )
+                    except (ValueError, TypeError) as exc:
+                        raise ApiError(400, str(exc))
+
+                    if result is None:
+                        raise ApiError(404, "SOS incident not found")
+
+                    return 200, result
+                if path == "/api/sos":
+                    body = self._read_json_body()
+                    try:
+                        result = sos.create_incident(con, body)
+                    except (ValueError, TypeError) as exc:
+                        raise ApiError(400, str(exc))
+                    return 201, result
                 if path == "/api/assistant":
                     body = self._read_json_body()
                     result = assistant.answer(
@@ -226,11 +286,25 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self, method):
         try:
             code, payload = self._route(method)
-            content_type = (
-                "text/html; charset=utf-8"
-                if isinstance(payload, bytes)
-                else "application/json; charset=utf-8"
-            )
+            content_type = "application/json; charset=utf-8"
+
+            if isinstance(payload, bytes):
+                path = urlparse(self.path).path.lower()
+                if path.endswith(".js"):
+                    content_type = "application/javascript; charset=utf-8"
+                elif path.endswith(".css"):
+                    content_type = "text/css; charset=utf-8"
+                elif path.endswith(".json"):
+                    content_type = "application/json; charset=utf-8"
+                elif path.endswith(".svg"):
+                    content_type = "image/svg+xml"
+                elif path.endswith(".png"):
+                    content_type = "image/png"
+                elif path.endswith((".jpg", ".jpeg")):
+                    content_type = "image/jpeg"
+                else:
+                    content_type = "text/html; charset=utf-8"
+
             self._send(code, payload, content_type)
         except ApiError as exc:
             self._send(exc.status, {"error": exc.message})

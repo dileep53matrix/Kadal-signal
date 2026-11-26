@@ -1,0 +1,363 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kadal Signal | SOS Responder</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root {
+  --bg:#091521; --panel:#122333; --line:#263b4e;
+  --text:#edf5fb; --muted:#9eb1c2; --red:#f04452;
+  --green:#20bd83; --blue:#48a5ed; --amber:#e6a83d;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+font-family:Arial,sans-serif}
+header{padding:20px 5%;background:#102335;border-bottom:1px solid var(--line)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{font-size:22px;font-weight:800}
+.brand span{color:#ff606b}
+.sub{color:var(--muted);font-size:13px;margin-top:5px}
+main{max-width:1450px;margin:auto;padding:24px 5%}
+.panel{background:var(--panel);border:1px solid var(--line);
+border-radius:12px;padding:18px;margin-bottom:18px}
+h2{font-size:17px;margin:0 0 15px}
+input,select,button{font:inherit;border-radius:7px;padding:11px}
+input,select{background:#091521;color:white;border:1px solid var(--line)}
+button{border:0;cursor:pointer;font-weight:700;background:#2879bd;color:white}
+button:hover{filter:brightness(1.13)}
+button:disabled{opacity:.5;cursor:not-allowed}
+.auth{display:flex;gap:10px;flex-wrap:wrap}
+.auth input{flex:1;min-width:220px}
+#message{font-size:13px;color:var(--muted);margin-top:12px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.stat{background:#0b1b29;border:1px solid var(--line);padding:16px;border-radius:10px}
+.stat strong{font-size:27px;display:block;margin-top:8px}
+.stat small{color:var(--muted)}
+.content{display:grid;grid-template-columns:1fr 1.15fr;gap:18px}
+#map{height:390px;border-radius:9px;z-index:1}
+.incidents{display:grid;gap:12px}
+.incident{border:1px solid var(--line);background:#0c1d2b;
+border-radius:10px;padding:15px}
+.incident.selected{border-color:var(--blue)}
+.incident-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.id{font-weight:800;color:#8dcaff}
+.status{font-size:11px;padding:5px 9px;border-radius:20px;background:#34475a}
+.status.received{background:#642c32}
+.status.acknowledged{background:#674e22}
+.status.assigned,.status.in_progress{background:#174d69}
+.status.resolved,.status.false_alarm{background:#14543e}
+.meta{font-size:13px;color:var(--muted);line-height:1.8;margin:12px 0}
+.actions{display:flex;gap:7px;flex-wrap:wrap}
+.actions button{font-size:12px;padding:9px}
+.actions .resolve{background:#16855e}
+.actions .assign{background:#8c682b}
+.actions .refresh{background:#344d64}
+.details{line-height:1.7;font-size:14px;color:#d4e1eb}
+.timeline{border-left:2px solid #35516a;padding-left:14px;margin:12px 0}
+.event{margin:10px 0;font-size:12px;color:var(--muted)}
+.empty{padding:30px;text-align:center;color:var(--muted)}
+#selectedTitle{margin-bottom:10px}
+footer{text-align:center;padding:25px;color:var(--muted);font-size:12px}
+@media(max-width:850px){
+ .content{grid-template-columns:1fr}
+ .stats{grid-template-columns:repeat(2,1fr)}
+}
+</style>
+</head>
+<body>
+<header>
+ <div class="top">
+  <div>
+   <div class="brand">KADAL <span>SIGNAL</span> | SOS</div>
+   <div class="sub">Emergency Incident Response Dashboard · Karnataka Pilot</div>
+  </div>
+  <div id="connection" class="sub">Not connected</div>
+ </div>
+</header>
+
+<main>
+ <section class="panel">
+  <h2>Responder Authentication</h2>
+  <div class="auth">
+   <input id="token" type="password" placeholder="Enter responder access token" autocomplete="off">
+   <button id="connectBtn" onclick="connect()">Connect</button>
+   <button onclick="disconnect()" style="background:#43566a">Disconnect</button>
+  </div>
+  <div id="message">Enter your authorized responder token to access incident information.</div>
+ </section>
+
+ <section class="stats">
+  <div class="stat"><small>Total incidents</small><strong id="total">—</strong></div>
+  <div class="stat"><small>Awaiting acknowledgement</small><strong id="pending">—</strong></div>
+  <div class="stat"><small>In progress</small><strong id="active">—</strong></div>
+  <div class="stat"><small>Resolved</small><strong id="resolved">—</strong></div>
+ </section>
+
+ <div class="content" style="margin-top:18px">
+  <section class="panel">
+   <div class="top">
+    <h2>Incident locations</h2>
+    <button class="refresh" onclick="loadIncidents()">Refresh</button>
+   </div>
+   <div id="map"></div>
+   <p class="sub">Pins show reported incident coordinates. Location accuracy may vary.</p>
+  </section>
+
+  <section class="panel">
+   <div class="top">
+    <h2>Emergency incidents</h2>
+    <select id="filter" onchange="render()">
+     <option value="all">All incidents</option>
+     <option value="received">Received</option>
+     <option value="acknowledged">Acknowledged</option>
+     <option value="assigned">Assigned</option>
+     <option value="in_progress">In progress</option>
+     <option value="resolved">Resolved</option>
+     <option value="false_alarm">False alarm</option>
+    </select>
+   </div>
+   <div id="incidents" class="incidents">
+    <div class="empty">Connect to load incidents.</div>
+   </div>
+  </section>
+ </div>
+
+ <section class="panel">
+  <h2 id="selectedTitle">Incident details</h2>
+  <div id="details" class="details">Select an incident to inspect its details and history.</div>
+ </section>
+</main>
+
+<footer>
+Kadal Signal Prototype · SOS reports are not automatically dispatched to emergency services.
+</footer>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+let incidents = [];
+let selectedId = null;
+let token = "";
+let markers = {};
+
+const $ = id => document.getElementById(id);
+
+const map = L.map("map").setView([14.5, 74.4], 7);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+ attribution: "&copy; OpenStreetMap contributors"
+}).addTo(map);
+
+function esc(value) {
+ return String(value ?? "").replace(/[&<>"']/g, c => ({
+  "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+ }[c]));
+}
+
+function message(text, error=false) {
+ $("message").textContent = text;
+ $("message").style.color = error ? "#ff7881" : "#9eb1c2";
+}
+
+async function api(path, options={}) {
+ const response = await fetch(path, {
+  ...options,
+  headers: {
+   ...(options.headers || {}),
+   "X-SOS-Responder-Token": token
+  }
+ });
+ const data = await response.json();
+ if (!response.ok) throw new Error(data.error || "Request failed");
+ return data;
+}
+
+async function connect() {
+ token = $("token").value.trim();
+ if (!token) return message("Enter your responder token.", true);
+
+ try {
+  await loadIncidents();
+  sessionStorage.setItem("kadal_responder_token", token);
+  $("connection").textContent = "● Connected";
+  $("connection").style.color = "#20bd83";
+  message("Authenticated. Incident information loaded.");
+ } catch(e) {
+  token = "";
+  message(e.message, true);
+  $("connection").textContent = "Not connected";
+ }
+}
+
+function disconnect() {
+ token = "";
+ incidents = [];
+ selectedId = null;
+ sessionStorage.removeItem("kadal_responder_token");
+ $("token").value = "";
+ $("connection").textContent = "Not connected";
+ $("total").textContent = "—";
+ $("pending").textContent = "—";
+ $("active").textContent = "—";
+ $("resolved").textContent = "—";
+ $("incidents").innerHTML = '<div class="empty">Disconnected.</div>';
+ $("details").textContent = "Select an incident to inspect its details.";
+ $("selectedTitle").textContent = "Incident details";
+ Object.values(markers).forEach(m => map.removeLayer(m));
+ markers = {};
+ message("Disconnected. Incident information cleared.");
+}
+
+async function loadIncidents() {
+ if (!token) return message("Connect first.", true);
+ try {
+  const data = await api("/api/sos/incidents");
+  incidents = data.incidents || [];
+  render();
+  renderMap();
+  message("Loaded " + incidents.length + " incident(s).");
+  $("connection").textContent = "● Connected";
+ } catch(e) {
+  message(e.message, true);
+  throw e;
+ }
+}
+
+function render() {
+ const filter = $("filter").value;
+ const list = incidents.filter(i => filter === "all" || i.status === filter);
+
+ $("total").textContent = incidents.length;
+ $("pending").textContent = incidents.filter(i => i.status === "received").length;
+ $("active").textContent = incidents.filter(i =>
+  ["acknowledged","assigned","in_progress"].includes(i.status)).length;
+ $("resolved").textContent = incidents.filter(i =>
+  ["resolved","false_alarm"].includes(i.status)).length;
+
+ if (!list.length) {
+  $("incidents").innerHTML = '<div class="empty">No incidents in this category.</div>';
+  return;
+ }
+
+ $("incidents").innerHTML = list.map(i => `
+  <article class="incident ${selectedId === i.id ? "selected" : ""}">
+   <div class="incident-head">
+    <span class="id">${esc(i.id)}</span>
+    <span class="status ${esc(i.status)}">${esc(i.status.replaceAll("_"," "))}</span>
+   </div>
+   <div class="meta">
+    <b>${esc(i.category.replaceAll("_"," "))}</b><br>
+    Boat: ${esc(i.boat_name || "Not provided")}<br>
+    People affected: ${esc(i.people_affected)}<br>
+    Reported: ${esc(i.created_at)}<br>
+    Assigned: ${esc(i.assigned_to || "Not assigned")}
+   </div>
+   <div class="actions">
+    <button onclick="selectIncident('${esc(i.id)}')">View details</button>
+    ${i.status === "received" ? `<button class="assign" onclick="updateStatus('${esc(i.id)}','acknowledged')">Acknowledge</button>` : ""}
+    ${!["resolved","false_alarm"].includes(i.status) ? `<button class="resolve" onclick="resolveIncident('${esc(i.id)}')">Resolve</button>` : ""}
+   </div>
+  </article>
+ `).join("");
+}
+
+function renderMap() {
+ Object.values(markers).forEach(m => map.removeLayer(m));
+ markers = {};
+ const points = [];
+
+ incidents.forEach(i => {
+  if (i.lat == null || i.lon == null) return;
+  const marker = L.marker([i.lat,i.lon]).addTo(map);
+  marker.bindPopup(
+   "<b>" + esc(i.id) + "</b><br>" +
+   esc(i.category) + "<br>Status: " + esc(i.status)
+  );
+  marker.on("click", () => selectIncident(i.id));
+  markers[i.id] = marker;
+  points.push([i.lat,i.lon]);
+ });
+ if (points.length) map.fitBounds(points, {padding:[25,25], maxZoom:11});
+}
+
+function selectIncident(id) {
+ selectedId = id;
+ const i = incidents.find(x => x.id === id);
+ if (!i) return;
+ render();
+ $("selectedTitle").textContent = "Incident " + i.id;
+
+ const history = (i.events || []).map(e => `
+  <div class="event">
+   <b>${esc(e.event_type)}</b><br>
+   ${esc(e.created_at)}<br>
+   ${esc(e.details || "")}
+  </div>
+ `).join("");
+
+ $("details").innerHTML = `
+  <b>Emergency:</b> ${esc(i.category)}<br>
+  <b>Status:</b> ${esc(i.status)}<br>
+  <b>People affected:</b> ${esc(i.people_affected)}<br>
+  <b>Boat:</b> ${esc(i.boat_name || "Not provided")}<br>
+  <b>Callback contact:</b> ${esc(i.callback_contact || "Not provided")}<br>
+  <b>Description:</b> ${esc(i.description || "Not provided")}<br>
+  <b>Coordinates:</b> ${i.lat == null ? "Unavailable" : esc(i.lat) + ", " + esc(i.lon)}<br>
+  <b>Location source:</b> ${esc(i.location_source)}<br>
+  <b>GPS accuracy:</b> ${i.accuracy_m == null ? "Not supplied" : esc(i.accuracy_m) + " metres"}<br>
+  <b>Assigned responder:</b> ${esc(i.assigned_to || "Not assigned")}<br>
+  <b>Resolution note:</b> ${esc(i.resolution_note || "None")}<br>
+  <hr style="border-color:#263b4e">
+  <b>Responder actions</b>
+  <div class="actions" style="margin:12px 0">
+   <button onclick="updateStatus('${esc(i.id)}','acknowledged')">Acknowledge</button>
+   <button class="assign" onclick="assignIncident('${esc(i.id)}')">Assign</button>
+   <button onclick="updateStatus('${esc(i.id)}','in_progress')">In progress</button>
+   <button class="resolve" onclick="resolveIncident('${esc(i.id)}')">Resolve</button>
+   <button class="refresh" onclick="updateStatus('${esc(i.id)}','false_alarm')">False alarm</button>
+  </div>
+  <b>Incident history</b>
+  <div class="timeline">${history || "No history available."}</div>
+ `;
+ if (markers[id]) {
+  map.setView(markers[id].getLatLng(), 12);
+  markers[id].openPopup();
+ }
+}
+
+async function updateStatus(id, status, assigned_to, note) {
+ try {
+  await api("/api/sos/" + encodeURIComponent(id) + "/status", {
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({status,assigned_to,note})
+  });
+  await loadIncidents();
+  selectIncident(id);
+  message("Incident updated successfully.");
+ } catch(e) {
+  message(e.message, true);
+ }
+}
+
+async function assignIncident(id) {
+ const person = prompt("Enter responder or team name:");
+ if (!person || !person.trim()) return;
+ await updateStatus(id, "assigned", person.trim(), "Assigned by responder dashboard");
+}
+
+async function resolveIncident(id) {
+ const note = prompt("Enter resolution note:");
+ if (note === null) return;
+ await updateStatus(id, "resolved", undefined, note.trim());
+}
+
+const savedToken = sessionStorage.getItem("kadal_responder_token");
+if (savedToken) {
+ $("token").value = savedToken;
+ connect();
+}
+</script>
+</body>
+</html>
