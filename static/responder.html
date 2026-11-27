@@ -224,6 +224,27 @@ async function loadIncidents() {
  }
 }
 
+function actionButtons(i) {
+ const id = esc(i.id);
+ const actions = [];
+
+ if (i.status === "received") {
+  actions.push(`<button class="assign" onclick="updateStatus('${id}','acknowledged')">Acknowledge</button>`);
+ } else if (i.status === "acknowledged") {
+  actions.push(`<button class="assign" onclick="assignIncident('${id}')">Assign</button>`);
+  actions.push(`<button onclick="updateStatus('${id}','in_progress')">Start response</button>`);
+ } else if (i.status === "assigned") {
+  actions.push(`<button onclick="updateStatus('${id}','in_progress')">Start response</button>`);
+ } else if (i.status === "in_progress") {
+  actions.push(`<button class="resolve" onclick="resolveIncident('${id}')">Resolve</button>`);
+ }
+
+ if (!["resolved", "false_alarm"].includes(i.status)) {
+  actions.push(`<button class="refresh" onclick="markFalseAlarm('${id}')">False alarm</button>`);
+ }
+ return actions.join("");
+}
+
 function render() {
  const filter = $("filter").value;
  const list = incidents.filter(i => filter === "all" || i.status === filter);
@@ -255,8 +276,7 @@ function render() {
    </div>
    <div class="actions">
     <button onclick="selectIncident('${esc(i.id)}')">View details</button>
-    ${i.status === "received" ? `<button class="assign" onclick="updateStatus('${esc(i.id)}','acknowledged')">Acknowledge</button>` : ""}
-    ${!["resolved","false_alarm"].includes(i.status) ? `<button class="resolve" onclick="resolveIncident('${esc(i.id)}')">Resolve</button>` : ""}
+    ${actionButtons(i)}
    </div>
   </article>
  `).join("");
@@ -311,11 +331,7 @@ function selectIncident(id) {
   <hr style="border-color:#263b4e">
   <b>Responder actions</b>
   <div class="actions" style="margin:12px 0">
-   <button onclick="updateStatus('${esc(i.id)}','acknowledged')">Acknowledge</button>
-   <button class="assign" onclick="assignIncident('${esc(i.id)}')">Assign</button>
-   <button onclick="updateStatus('${esc(i.id)}','in_progress')">In progress</button>
-   <button class="resolve" onclick="resolveIncident('${esc(i.id)}')">Resolve</button>
-   <button class="refresh" onclick="updateStatus('${esc(i.id)}','false_alarm')">False alarm</button>
+   ${actionButtons(i)}
   </div>
   <b>Incident history</b>
   <div class="timeline">${history || "No history available."}</div>
@@ -350,7 +366,17 @@ async function assignIncident(id) {
 async function resolveIncident(id) {
  const note = prompt("Enter resolution note:");
  if (note === null) return;
+ if (!note.trim()) {
+  message("A resolution note is required before closing an incident.", true);
+  return;
+ }
  await updateStatus(id, "resolved", undefined, note.trim());
+}
+
+async function markFalseAlarm(id) {
+ const confirmed = confirm("Mark this incident as a false alarm? This will close it.");
+ if (!confirmed) return;
+ await updateStatus(id, "false_alarm", undefined, "Marked as false alarm by responder");
 }
 
 const savedToken = sessionStorage.getItem("kadal_responder_token");

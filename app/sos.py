@@ -260,7 +260,7 @@ def list_incidents(con):
 
 
 def update_incident(con, incident_id, body):
-    """Update status or assignment and record the action."""
+    """Update an incident using guarded responder status transitions."""
     if not isinstance(body, dict):
         raise ValueError("Request must be a JSON object")
 
@@ -270,6 +270,15 @@ def update_incident(con, incident_id, body):
     allowed = {
         "received", "acknowledged", "assigned",
         "in_progress", "resolved", "false_alarm"
+    }
+
+    transitions = {
+        "received": {"acknowledged", "false_alarm"},
+        "acknowledged": {"assigned", "in_progress", "false_alarm"},
+        "assigned": {"in_progress", "false_alarm"},
+        "in_progress": {"resolved", "false_alarm"},
+        "resolved": set(),
+        "false_alarm": set(),
     }
 
     status = body.get("status")
@@ -287,13 +296,30 @@ def update_incident(con, incident_id, body):
     if current is None:
         return None
 
-    now = utc_now()
+    current_status = current["status"]
+    if current_status not in transitions:
+        raise ValueError("Incident has an unknown current status")
 
     if status is None:
-        status = current["status"]
+        status = current_status
+    elif status != current_status and status not in transitions[current_status]:
+        raise ValueError(
+            "Invalid status transition: " + current_status + " -> " + status
+        )
 
     if status == "assigned" and not (assigned_to or current["assigned_to"]):
         raise ValueError("Provide assigned_to before assigning an incident")
+
+    if status == "resolved" and not note:
+        raise ValueError("A resolution note is required before resolving an incident")
+
+    now = utc_now()
+    final_assignee = (
+        assigned_to if assigned_to is not None else current["assigned_to"]
+    )
+    final_note = (
+        note if note is not None else current["resolution_note"]
+    )
 
     with con:
         con.execute("""
@@ -302,11 +328,7 @@ def update_incident(con, incident_id, body):
                 resolution_note = ?, updated_at = ?
             WHERE id = ?
         """, (
-            status,
-            assigned_to if assigned_to is not None else current["assigned_to"],
-            note if note is not None else current["resolution_note"],
-            now,
-            incident_id
+            status, final_assignee, final_note, now, incident_id
         ))
 
         con.execute("""
@@ -316,8 +338,9 @@ def update_incident(con, incident_id, body):
         """, (
             incident_id,
             json.dumps({
+                "previous_status": current_status,
                 "status": status,
-                "assigned_to": assigned_to or current["assigned_to"],
+                "assigned_to": final_assignee,
                 "note": note
             }),
             now
@@ -326,7 +349,8 @@ def update_incident(con, incident_id, body):
     return {
         "success": True,
         "incident_id": incident_id,
+        "previous_status": current_status,
         "status": status,
-        "assigned_to": assigned_to or current["assigned_to"],
+        "assigned_to": final_assignee,
         "updated_at": now
     }
