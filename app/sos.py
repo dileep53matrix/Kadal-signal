@@ -60,6 +60,37 @@ def create_tables(con):
 
         CREATE INDEX IF NOT EXISTS idx_sos_events_incident
         ON sos_events(incident_id);
+
+        CREATE TABLE IF NOT EXISTS rescue_contacts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            contact_type TEXT NOT NULL CHECK (contact_type IN (
+                'police_station', 'coastal_police', 'rescue_service',
+                'emergency_control_room'
+            )),
+            district TEXT,
+            address TEXT,
+            phone TEXT,
+            alternate_phone TEXT,
+            lat REAL,
+            lon REAL,
+            operating_notes TEXT,
+            source_name TEXT NOT NULL,
+            source_url TEXT,
+            verification_status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (verification_status IN ('pending', 'verified', 'rejected')),
+            verified_at TEXT,
+            last_checked_at TEXT,
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_rescue_contacts_type_status
+        ON rescue_contacts(contact_type, verification_status, is_active);
+
+        CREATE INDEX IF NOT EXISTS idx_rescue_contacts_district
+        ON rescue_contacts(district);
     """)
     con.commit()
 
@@ -117,6 +148,47 @@ def nearby_sites(con, lat, lon, limit=3):
             "distance_m": round(metres),
             "type": "landing_centre_not_rescue_station",
         })
+
+    results.sort(key=lambda item: item["distance_m"])
+    return results[:limit]
+
+
+def nearby_rescue_contacts(con, lat, lon, limit=5, max_distance_m=50000):
+    """Return only active, explicitly verified emergency contacts near a location."""
+    if lat is None or lon is None:
+        return []
+
+    rows = con.execute("""
+        SELECT id, name, contact_type, district, address, phone,
+               alternate_phone, lat, lon, operating_notes,
+               source_name, source_url, verified_at, last_checked_at
+        FROM rescue_contacts
+        WHERE verification_status = 'verified'
+          AND is_active = 1
+          AND lat IS NOT NULL
+          AND lon IS NOT NULL
+    """).fetchall()
+
+    lat1 = math.radians(float(lat))
+    lon1 = math.radians(float(lon))
+    results = []
+    for row in rows:
+        lat2 = math.radians(float(row["lat"]))
+        lon2 = math.radians(float(row["lon"]))
+        dlat = lat2 - lat1
+        dlon = lon2 - lon1
+        a = (
+            math.sin(dlat / 2) ** 2
+            + math.cos(lat1) * math.cos(lat2)
+            * math.sin(dlon / 2) ** 2
+        )
+        distance_m = 6371000 * 2 * math.asin(math.sqrt(a))
+        if distance_m > max_distance_m:
+            continue
+        item = dict(row)
+        item["distance_m"] = round(distance_m)
+        item["verification_status"] = "verified"
+        results.append(item)
 
     results.sort(key=lambda item: item["distance_m"])
     return results[:limit]
@@ -197,6 +269,7 @@ def create_incident(con, body):
         ))
 
     nearby = nearby_sites(con, lat, lon) if lat is not None else []
+    nearby_rescue = nearby_rescue_contacts(con, lat, lon) if lat is not None else []
 
     return {
         "success": True,
@@ -205,6 +278,7 @@ def create_incident(con, body):
         "received_at": now,
         "location_source": location_source,
         "nearby_landing_centres": nearby,
+        "nearby_verified_rescue_contacts": nearby_rescue,
         "message": (
             "SOS report received by Kadal Signal. "
             "This does not mean that emergency services have been notified."

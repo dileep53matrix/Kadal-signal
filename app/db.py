@@ -74,6 +74,36 @@ CREATE TABLE IF NOT EXISTS signals (
     valid_until TEXT NOT NULL,
     inputs TEXT                       -- JSON snapshot of wave height, alert status etc.
 );
+
+CREATE TABLE IF NOT EXISTS rescue_contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    contact_type TEXT NOT NULL CHECK (contact_type IN (
+        'police_station', 'coastal_police', 'rescue_service',
+        'emergency_control_room'
+    )),
+    district TEXT,
+    address TEXT,
+    phone TEXT,
+    alternate_phone TEXT,
+    lat REAL,
+    lon REAL,
+    operating_notes TEXT,
+    source_name TEXT NOT NULL,
+    source_url TEXT,
+    verification_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (verification_status IN ('pending', 'verified', 'rejected')),
+    verified_at TEXT,
+    last_checked_at TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rescue_contacts_type_status
+ON rescue_contacts(contact_type, verification_status, is_active);
+CREATE INDEX IF NOT EXISTS idx_rescue_contacts_district
+ON rescue_contacts(district);
+
 """
 
 def connect():
