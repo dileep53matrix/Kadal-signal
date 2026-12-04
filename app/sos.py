@@ -1,4 +1,3 @@
-
 """Kadal Signal SOS incident management - Karnataka pilot."""
 
 import json
@@ -285,6 +284,7 @@ def create_incident(con, body):
         ),
     }
 
+
 def ensure_responder_columns(con):
     """Add responder fields safely to existing SOS databases."""
     columns = {
@@ -296,6 +296,67 @@ def ensure_responder_columns(con):
     if "resolution_note" not in columns:
         con.execute("ALTER TABLE sos_incidents ADD COLUMN resolution_note TEXT")
     con.commit()
+
+
+def get_incident_status(con, incident_id):
+    """Return privacy-safe status and responder updates for one SOS incident."""
+    create_tables(con)
+    ensure_responder_columns(con)
+
+    row = con.execute("""
+        SELECT id, category, status, assigned_to, resolution_note,
+               lat, lon, created_at, updated_at
+        FROM sos_incidents
+        WHERE id = ?
+    """, (incident_id,)).fetchone()
+
+    if row is None:
+        return None
+
+    events = con.execute("""
+        SELECT event_type, details, created_at
+        FROM sos_events
+        WHERE incident_id = ?
+        ORDER BY id DESC
+    """, (incident_id,)).fetchall()
+
+    updates = []
+    for event in events:
+        parsed = {}
+        if event["details"]:
+            try:
+                parsed = json.loads(event["details"])
+            except (TypeError, ValueError):
+                parsed = {}
+        updates.append({
+            "event_type": event["event_type"],
+            "status": parsed.get("status"),
+            "assigned_to": parsed.get("assigned_to"),
+            "note": parsed.get("note"),
+            "created_at": event["created_at"],
+        })
+
+    lat = row["lat"]
+    lon = row["lon"]
+    nearby = nearby_sites(con, lat, lon) if lat is not None else []
+    nearby_rescue = nearby_rescue_contacts(con, lat, lon) if lat is not None else []
+
+    return {
+        "incident_id": row["id"],
+        "category": row["category"],
+        "status": row["status"],
+        "assigned_to": row["assigned_to"],
+        "resolution_note": row["resolution_note"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "updates": updates,
+        "nearby_verified_rescue_contacts": nearby_rescue,
+        "nearby_landing_centres": nearby,
+        "message": (
+            "Status updates below are posted by Kadal Signal responders. "
+            "This does not mean that police, Coast Guard, or 112 have been automatically notified."
+        ),
+    }
 
 
 def list_incidents(con):
@@ -374,12 +435,20 @@ def update_incident(con, incident_id, body):
     if current_status not in transitions:
         raise ValueError("Incident has an unknown current status")
 
+    if current_status in ("resolved", "false_alarm"):
+        raise ValueError(
+            "Closed incidents (" + current_status + ") cannot be modified"
+        )
+
     if status is None:
         status = current_status
     elif status != current_status and status not in transitions[current_status]:
         raise ValueError(
             "Invalid status transition: " + current_status + " -> " + status
         )
+
+    if status == current_status and not note and not assigned_to:
+        raise ValueError("Provide a status change, assignee, or update note")
 
     if status == "assigned" and not (assigned_to or current["assigned_to"]):
         raise ValueError("Provide assigned_to before assigning an incident")
@@ -392,7 +461,7 @@ def update_incident(con, incident_id, body):
         assigned_to if assigned_to is not None else current["assigned_to"]
     )
     final_note = (
-        note if note is not None else current["resolution_note"]
+        note if status == "resolved" else current["resolution_note"]
     )
 
     with con:
@@ -426,5 +495,6 @@ def update_incident(con, incident_id, body):
         "previous_status": current_status,
         "status": status,
         "assigned_to": final_assignee,
+        "note": note,
         "updated_at": now
     }

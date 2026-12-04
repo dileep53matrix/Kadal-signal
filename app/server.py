@@ -35,6 +35,7 @@ from contribute import ApiError
 
 STATIC = pathlib.Path(__file__).resolve().parent.parent / "static"
 SITE_ID_RE = re.compile(r"/api/sites/([A-Za-z0-9_-]+)")
+SOS_STATUS_RE = re.compile(r"/api/sos/([A-Za-z0-9_-]+)/status")
 RESCUE_CONTACT_ACTION_RE = re.compile(
     r"/api/rescue-contacts/([0-9]+)/(verify|update|deactivate)"
 )
@@ -444,6 +445,14 @@ class Handler(BaseHTTPRequestHandler):
                         raise ApiError(401, "Responder authentication required")
 
                     return 200, sos.list_incidents(con)
+
+                match = SOS_STATUS_RE.fullmatch(path)
+                if match:
+                    result = sos.get_incident_status(con, match.group(1))
+                    if result is None:
+                        raise ApiError(404, "SOS incident not found")
+                    return 200, result
+
                 if path == "/api/rescue-contacts":
                     self._require_admin_token()
                     return 200, _list_rescue_contacts(con)
@@ -532,9 +541,7 @@ class Handler(BaseHTTPRequestHandler):
 
                     return 200, result
 
-                match = re.fullmatch(
-                    r"/api/sos/([A-Za-z0-9_-]+)/status", path
-                )
+                match = SOS_STATUS_RE.fullmatch(path)
                 if match:
                     configured = os.environ.get("KADAL_SOS_RESPONDER_TOKEN")
                     provided = self.headers.get("X-SOS-Responder-Token", "")
